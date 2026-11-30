@@ -9,9 +9,12 @@
     "start": "NODE_ENV=production tsx server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test:rules": "firebase emulators:exec --project demo-workflow-security-test --only firestore 'tsx tests/firestore.rules.test.ts'",
+    "test:rules:emulator": "firebase emulators:start --project demo-workflow-security-test --only firestore"
   },
   "dependencies": {
+    "@firebase/rules-unit-testing": "^6.0.0",
     "@google/genai": "^2.4.0",
     "@tailwindcss/vite": "^4.3.3",
     "@types/canvas-confetti": "^1.9.0",
