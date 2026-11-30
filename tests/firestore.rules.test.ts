@@ -17,6 +17,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
+import assert from 'node:assert/strict';
 
 const PROJECT_ID = 'demo-workflow-security-test';
 const RULES_PATH = 'firestore.rules';
@@ -159,16 +160,81 @@ async function runRulesTestSuite() {
       );
     });
 
-    await testCase('Other users CANNOT read private/info subcollection', async () => {
-      const bobDb = testEnv.authenticatedContext('user_bob').firestore();
-      await assertFails(getDoc(doc(bobDb, 'users', 'user_alice', 'private', 'info')));
+    await testCase('Owner can update private/info with valid emailVerified boolean', async () => {
+      const aliceDb = testEnv.authenticatedContext('user_alice').firestore();
+      await assertSucceeds(
+        updateDoc(doc(aliceDb, 'users', 'user_alice', 'private', 'info'), {
+          emailVerified: false,
+        })
+      );
     });
 
-    await testCase('User cannot alter their immutable UID, username, or createdAt', async () => {
+    await testCase('Owner CANNOT write invalid field types or ghost fields to private/info', async () => {
+      const aliceDb = testEnv.authenticatedContext('user_alice').firestore();
+      await assertFails(
+        updateDoc(doc(aliceDb, 'users', 'user_alice', 'private', 'info'), {
+          email: 12345 as any,
+        })
+      );
+      await assertFails(
+        updateDoc(doc(aliceDb, 'users', 'user_alice', 'private', 'info'), {
+          emailVerified: 'true' as any,
+        })
+      );
+      await assertFails(
+        updateDoc(doc(aliceDb, 'users', 'user_alice', 'private', 'info'), {
+          isAdmin: true,
+        })
+      );
+    });
+
+    await testCase('Owner CANNOT write to arbitrary docId under private subcollection', async () => {
+      const aliceDb = testEnv.authenticatedContext('user_alice').firestore();
+      await assertFails(
+        setDoc(doc(aliceDb, 'users', 'user_alice', 'private', 'other_doc'), {
+          email: 'alice@example.com',
+        })
+      );
+    });
+
+    await testCase('Owner CANNOT delete private/info document', async () => {
+      const aliceDb = testEnv.authenticatedContext('user_alice').firestore();
+      await assertFails(deleteDoc(doc(aliceDb, 'users', 'user_alice', 'private', 'info')));
+    });
+
+    await testCase('Other users CANNOT read or write private/info subcollection', async () => {
+      const bobDb = testEnv.authenticatedContext('user_bob').firestore();
+      await assertFails(getDoc(doc(bobDb, 'users', 'user_alice', 'private', 'info')));
+      await assertFails(
+        setDoc(doc(bobDb, 'users', 'user_alice', 'private', 'info'), {
+          email: 'hacked@example.com',
+        })
+      );
+    });
+
+    await testCase('User cannot alter their immutable username on profile', async () => {
       const aliceDb = testEnv.authenticatedContext('user_alice').firestore();
       await assertFails(
         updateDoc(doc(aliceDb, 'users', 'user_alice'), {
           username: 'alice_hacked',
+        })
+      );
+    });
+
+    await testCase('User cannot alter their immutable UID on profile', async () => {
+      const aliceDb = testEnv.authenticatedContext('user_alice').firestore();
+      await assertFails(
+        updateDoc(doc(aliceDb, 'users', 'user_alice'), {
+          uid: 'user_bob',
+        })
+      );
+    });
+
+    await testCase('User cannot alter their immutable createdAt on profile', async () => {
+      const aliceDb = testEnv.authenticatedContext('user_alice').firestore();
+      await assertFails(
+        updateDoc(doc(aliceDb, 'users', 'user_alice'), {
+          createdAt: '2020-01-01T00:00:00Z',
         })
       );
     });
@@ -251,6 +317,17 @@ async function runRulesTestSuite() {
         canFriendsEdit: true,      // COLLABORATIVE
         createdAt: '2026-11-01T00:00:00Z',
       });
+      // Seed a task with sharing disabled even though canFriendsEdit is true (defense-in-depth)
+      await setDoc(doc(adminDb, 'users', 'user_alice', 'tasks', 'task_private_flag_combo'), {
+        id: 'task_private_flag_combo',
+        userId: 'user_alice',
+        title: 'Private Even If Edit Flag True',
+        dueDate: '2026-11-26',
+        status: 'todo',
+        isSharedWithFriends: false,
+        canFriendsEdit: true,
+        createdAt: '2026-11-01T00:00:00Z',
+      });
       // Establish friendship between Alice and Bob
       await setDoc(doc(adminDb, 'users', 'user_alice', 'friends', 'user_bob'), {
         friendUid: 'user_bob',
@@ -276,6 +353,20 @@ async function runRulesTestSuite() {
       await assertSucceeds(getDoc(doc(aliceDb, 'users', 'user_alice', 'tasks', 'task_private')));
     });
 
+    await testCase('Owner CANNOT change task userId or createdAt', async () => {
+      const aliceDb = testEnv.authenticatedContext('user_alice').firestore();
+      await assertFails(
+        updateDoc(doc(aliceDb, 'users', 'user_alice', 'tasks', 'task_private'), {
+          userId: 'user_bob',
+        })
+      );
+      await assertFails(
+        updateDoc(doc(aliceDb, 'users', 'user_alice', 'tasks', 'task_private'), {
+          createdAt: '2020-01-01T00:00:00Z',
+        })
+      );
+    });
+
     await testCase('Friend Bob CANNOT read Alice private task (Privacy enforced)', async () => {
       const bobDb = testEnv.authenticatedContext('user_bob').firestore();
       await assertFails(getDoc(doc(bobDb, 'users', 'user_alice', 'tasks', 'task_private')));
@@ -291,7 +382,49 @@ async function runRulesTestSuite() {
       await assertFails(getDoc(doc(charlieDb, 'users', 'user_alice', 'tasks', 'task_shared_view_only')));
     });
 
-    await testCase('Friend Bob CANNOT edit view-only shared task without canFriendsEdit', async () => {
+    await testCase('Owner CAN list all own tasks (private + shared)', async () => {
+      const aliceDb = testEnv.authenticatedContext('user_alice').firestore();
+      const snap = await assertSucceeds(getDocs(collection(aliceDb, 'users', 'user_alice', 'tasks')));
+      assert.equal(snap.size, 4);
+    });
+
+    await testCase('Friend Bob CAN query/list shared tasks with where(isSharedWithFriends == true)', async () => {
+      const bobDb = testEnv.authenticatedContext('user_bob').firestore();
+      const q = query(
+        collection(bobDb, 'users', 'user_alice', 'tasks'),
+        where('isSharedWithFriends', '==', true)
+      );
+      const snap = await assertSucceeds(getDocs(q));
+      assert.equal(snap.size, 2);
+      const ids = snap.docs.map((d) => d.id);
+      assert.equal(ids.includes('task_private'), false);
+    });
+
+    await testCase('Friend Bob CANNOT run unfiltered list query on Alice tasks', async () => {
+      const bobDb = testEnv.authenticatedContext('user_bob').firestore();
+      await assertFails(getDocs(collection(bobDb, 'users', 'user_alice', 'tasks')));
+    });
+
+    await testCase('Non-friend Charlie CANNOT list Alice shared tasks even with filter', async () => {
+      const charlieDb = testEnv.authenticatedContext('user_charlie').firestore();
+      const q = query(
+        collection(charlieDb, 'users', 'user_alice', 'tasks'),
+        where('isSharedWithFriends', '==', true)
+      );
+      await assertFails(getDocs(q));
+    });
+
+    await testCase('Friend Bob CANNOT edit task when sharing is disabled (even if canFriendsEdit is true)', async () => {
+      const bobDb = testEnv.authenticatedContext('user_bob').firestore();
+      await assertFails(getDoc(doc(bobDb, 'users', 'user_alice', 'tasks', 'task_private_flag_combo')));
+      await assertFails(
+        updateDoc(doc(bobDb, 'users', 'user_alice', 'tasks', 'task_private_flag_combo'), {
+          status: 'done',
+        })
+      );
+    });
+
+    await testCase('Friend Bob CANNOT edit view-only shared task when canFriendsEdit is false', async () => {
       const bobDb = testEnv.authenticatedContext('user_bob').firestore();
       await assertFails(
         updateDoc(doc(bobDb, 'users', 'user_alice', 'tasks', 'task_shared_view_only'), {
@@ -300,26 +433,48 @@ async function runRulesTestSuite() {
       );
     });
 
-    await testCase('Friend Bob CAN edit content on collaborative task with canFriendsEdit', async () => {
+    await testCase('Friend Bob CAN edit content and valid subtasks on collaborative task', async () => {
       const bobDb = testEnv.authenticatedContext('user_bob').firestore();
       await assertSucceeds(
         updateDoc(doc(bobDb, 'users', 'user_alice', 'tasks', 'task_collaborative'), {
           status: 'done',
           description: 'Bob updated the slide deck',
+          subtasks: [
+            { id: 'st-1', title: 'Draft outline', completed: true },
+            { id: 'st-2', title: 'Review charts', completed: false },
+          ],
         })
       );
     });
 
-    await testCase('Friend Bob CANNOT modify ownership or permission fields on collaborative task', async () => {
+    await testCase('Friend Bob CANNOT modify isSharedWithFriends on collaborative task', async () => {
       const bobDb = testEnv.authenticatedContext('user_bob').firestore();
       await assertFails(
         updateDoc(doc(bobDb, 'users', 'user_alice', 'tasks', 'task_collaborative'), {
-          userId: 'user_bob', // STEAL OWNERSHIP
+          isSharedWithFriends: false,
+        })
+      );
+    });
+
+    await testCase('Friend Bob CANNOT modify canFriendsEdit on collaborative task', async () => {
+      const bobDb = testEnv.authenticatedContext('user_bob').firestore();
+      await assertFails(
+        updateDoc(doc(bobDb, 'users', 'user_alice', 'tasks', 'task_collaborative'), {
+          canFriendsEdit: false,
+        })
+      );
+    });
+
+    await testCase('Friend Bob CANNOT modify userId or createdAt on collaborative task', async () => {
+      const bobDb = testEnv.authenticatedContext('user_bob').firestore();
+      await assertFails(
+        updateDoc(doc(bobDb, 'users', 'user_alice', 'tasks', 'task_collaborative'), {
+          userId: 'user_bob',
         })
       );
       await assertFails(
         updateDoc(doc(bobDb, 'users', 'user_alice', 'tasks', 'task_collaborative'), {
-          canFriendsEdit: false, // ALTER PERMISSION
+          createdAt: '2020-01-01T00:00:00Z',
         })
       );
     });
@@ -378,11 +533,29 @@ async function runRulesTestSuite() {
       batch.delete(doc(aliceDb, 'users', 'user_bob', 'friends', 'user_alice'));
       batch.delete(doc(aliceDb, 'friend_requests', 'user_alice_user_bob'));
       await assertSucceeds(batch.commit());
+
+      await testEnv.withSecurityRulesDisabled(async (context) => {
+        const adminDb = context.firestore();
+        const aliceFriendSnap = await getDoc(doc(adminDb, 'users', 'user_alice', 'friends', 'user_bob'));
+        const bobFriendSnap = await getDoc(doc(adminDb, 'users', 'user_bob', 'friends', 'user_alice'));
+        const reqSnap = await getDoc(doc(adminDb, 'friend_requests', 'user_alice_user_bob'));
+        assert.equal(aliceFriendSnap.exists(), false);
+        assert.equal(bobFriendSnap.exists(), false);
+        assert.equal(reqSnap.exists(), false);
+      });
     });
 
-    await testCase('Ex-friend Bob immediately loses access to Alice shared tasks', async () => {
+    await testCase('Ex-friend Bob immediately loses get & list access to Alice shared tasks', async () => {
       const bobDb = testEnv.authenticatedContext('user_bob').firestore();
       await assertFails(getDoc(doc(bobDb, 'users', 'user_alice', 'tasks', 'task_collaborative')));
+      await assertFails(
+        getDocs(
+          query(
+            collection(bobDb, 'users', 'user_alice', 'tasks'),
+            where('isSharedWithFriends', '==', true)
+          )
+        )
+      );
     });
 
     await testCase('Ex-friend Bob cannot forge friendship record without active request', async () => {
@@ -397,9 +570,33 @@ async function runRulesTestSuite() {
     });
 
     // -------------------------------------------------------------------------
-    // TEST SECTION 7: Data Validation & Negative Constraints
+    // TEST SECTION 7: Data Validation & Boundary Constraints
     // -------------------------------------------------------------------------
     console.log('\n--- 7. Data Validation & Boundary Constraints ---');
+
+    await testCase('Owner can create task with valid estimatedHours, actualHours, reminderMinutesBefore, and subtasks', async () => {
+      const aliceDb = testEnv.authenticatedContext('user_alice').firestore();
+      await assertSucceeds(
+        setDoc(doc(aliceDb, 'users', 'user_alice', 'tasks', 'task_full_valid'), {
+          id: 'task_full_valid',
+          userId: 'user_alice',
+          title: 'Quarterly Financial Review',
+          dueDate: '2026-12-01',
+          status: 'in_progress',
+          estimatedHours: 2.5,
+          actualHours: 1,
+          reminderMinutesBefore: 30,
+          isImportantMeeting: true,
+          isSharedWithFriends: false,
+          canFriendsEdit: false,
+          subtasks: [
+            { id: 'st-1', title: 'Collect sheets', completed: true },
+            { id: 'st-2', title: 'Prepare deck', completed: false },
+          ],
+          createdAt: new Date().toISOString(),
+        })
+      );
+    });
 
     await testCase('Reject task with invalid status', async () => {
       const aliceDb = testEnv.authenticatedContext('user_alice').firestore();
@@ -425,6 +622,194 @@ async function runRulesTestSuite() {
           dueDate: '2026-11-20',
           status: 'todo',
           createdAt: new Date().toISOString(),
+        })
+      );
+    });
+
+    await testCase('Reject invalid estimatedHours and actualHours (negative, out of range, or wrong type)', async () => {
+      const aliceDb = testEnv.authenticatedContext('user_alice').firestore();
+      const base = {
+        userId: 'user_alice',
+        title: 'Hours validation test',
+        dueDate: '2026-11-20',
+        status: 'todo',
+        createdAt: new Date().toISOString(),
+      };
+      await assertFails(
+        setDoc(doc(aliceDb, 'users', 'user_alice', 'tasks', 'task_neg_est'), {
+          ...base,
+          id: 'task_neg_est',
+          estimatedHours: -1,
+        })
+      );
+      await assertFails(
+        setDoc(doc(aliceDb, 'users', 'user_alice', 'tasks', 'task_str_est'), {
+          ...base,
+          id: 'task_str_est',
+          estimatedHours: '2 hours',
+        })
+      );
+      await assertFails(
+        setDoc(doc(aliceDb, 'users', 'user_alice', 'tasks', 'task_huge_act'), {
+          ...base,
+          id: 'task_huge_act',
+          actualHours: 1001,
+        })
+      );
+      await assertFails(
+        setDoc(doc(aliceDb, 'users', 'user_alice', 'tasks', 'task_bool_act'), {
+          ...base,
+          id: 'task_bool_act',
+          actualHours: true,
+        })
+      );
+    });
+
+    await testCase('Reject invalid reminderMinutesBefore (non-int, negative, out of range, or string)', async () => {
+      const aliceDb = testEnv.authenticatedContext('user_alice').firestore();
+      const base = {
+        userId: 'user_alice',
+        title: 'Reminder validation test',
+        dueDate: '2026-11-20',
+        status: 'todo',
+        createdAt: new Date().toISOString(),
+      };
+      await assertFails(
+        setDoc(doc(aliceDb, 'users', 'user_alice', 'tasks', 'task_float_rem'), {
+          ...base,
+          id: 'task_float_rem',
+          reminderMinutesBefore: 15.5,
+        })
+      );
+      await assertFails(
+        setDoc(doc(aliceDb, 'users', 'user_alice', 'tasks', 'task_neg_rem'), {
+          ...base,
+          id: 'task_neg_rem',
+          reminderMinutesBefore: -5,
+        })
+      );
+      await assertFails(
+        setDoc(doc(aliceDb, 'users', 'user_alice', 'tasks', 'task_str_rem'), {
+          ...base,
+          id: 'task_str_rem',
+          reminderMinutesBefore: '30',
+        })
+      );
+      await assertFails(
+        setDoc(doc(aliceDb, 'users', 'user_alice', 'tasks', 'task_huge_rem'), {
+          ...base,
+          id: 'task_huge_rem',
+          reminderMinutesBefore: 50000,
+        })
+      );
+    });
+
+    await testCase('Reject malformed subtasks structures and oversized subtasks array', async () => {
+      const aliceDb = testEnv.authenticatedContext('user_alice').firestore();
+      const base = {
+        userId: 'user_alice',
+        title: 'Subtasks validation test',
+        dueDate: '2026-11-20',
+        status: 'todo',
+        createdAt: new Date().toISOString(),
+      };
+      await assertFails(
+        setDoc(doc(aliceDb, 'users', 'user_alice', 'tasks', 'task_st_str'), {
+          ...base,
+          id: 'task_st_str',
+          subtasks: ['Step 1'],
+        })
+      );
+      await assertFails(
+        setDoc(doc(aliceDb, 'users', 'user_alice', 'tasks', 'task_st_missing'), {
+          ...base,
+          id: 'task_st_missing',
+          subtasks: [
+            { id: 'st-1', title: 'Valid first', completed: true },
+            { id: 'st-2', title: 'Missing completed' },
+          ],
+        })
+      );
+      await assertFails(
+        setDoc(doc(aliceDb, 'users', 'user_alice', 'tasks', 'task_st_bad_type'), {
+          ...base,
+          id: 'task_st_bad_type',
+          subtasks: [{ id: 'st-1', title: 'Bad completed', completed: 'yes' }],
+        })
+      );
+      await assertFails(
+        setDoc(doc(aliceDb, 'users', 'user_alice', 'tasks', 'task_st_ghost'), {
+          ...base,
+          id: 'task_st_ghost',
+          subtasks: [{ id: 'st-1', title: 'Ghost field', completed: false, extra: true }],
+        })
+      );
+      const eightValid = Array.from({ length: 8 }, (_, i) => ({
+        id: `st-${i}`,
+        title: `Step ${i}`,
+        completed: i % 2 === 0,
+      }));
+      await assertSucceeds(
+        updateDoc(doc(aliceDb, 'users', 'user_alice', 'tasks', 'task_full_valid'), {
+          subtasks: eightValid,
+        })
+      );
+      const nineOverflow = Array.from({ length: 9 }, (_, i) => ({
+        id: `st-${i}`,
+        title: `Step ${i}`,
+        completed: false,
+      }));
+      await assertFails(
+        setDoc(doc(aliceDb, 'users', 'user_alice', 'tasks', 'task_st_overflow'), {
+          ...base,
+          id: 'task_st_overflow',
+          subtasks: nineOverflow,
+        })
+      );
+    });
+
+    await testCase('Reject invalid task field types (title, dueDate, booleans, subtasks non-list)', async () => {
+      const aliceDb = testEnv.authenticatedContext('user_alice').firestore();
+      const base = {
+        userId: 'user_alice',
+        title: 'Type check task',
+        dueDate: '2026-11-20',
+        status: 'todo',
+        createdAt: new Date().toISOString(),
+      };
+      await assertFails(
+        setDoc(doc(aliceDb, 'users', 'user_alice', 'tasks', 'task_bad_title_type'), {
+          ...base,
+          id: 'task_bad_title_type',
+          title: 12345,
+        })
+      );
+      await assertFails(
+        setDoc(doc(aliceDb, 'users', 'user_alice', 'tasks', 'task_bad_duedate_type'), {
+          ...base,
+          id: 'task_bad_duedate_type',
+          dueDate: 20261120,
+        })
+      );
+      await assertFails(
+        setDoc(doc(aliceDb, 'users', 'user_alice', 'tasks', 'task_bad_shared_type'), {
+          ...base,
+          id: 'task_bad_shared_type',
+          isSharedWithFriends: 'true',
+        })
+      );
+      await assertFails(
+        setDoc(doc(aliceDb, 'users', 'user_alice', 'tasks', 'task_bad_edit_type'), {
+          ...base,
+          id: 'task_bad_edit_type',
+          canFriendsEdit: 1,
+        })
+      );
+      await assertFails(
+        setDoc(doc(aliceDb, 'users', 'user_alice', 'tasks', 'task_bad_subtasks_type'), {
+          ...base,
+          id: 'task_bad_subtasks_type',
+          subtasks: 'not-a-list',
         })
       );
     });

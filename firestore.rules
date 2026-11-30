@@ -89,7 +89,34 @@ service cloud.firestore {
         && data.since is string && data.since.size() <= 64;
     }
 
-    // 6. User Tasks (Full validation including all existing and optional fields)
+    // 6. Subtask Item & Bounded Subtasks List (max 8 items to stay strictly below Firestore's 1000-expression limit)
+    function isValidSubtask(st) {
+      return st is map
+        && st.keys().size() == 3
+        && st.keys().hasAll(['id', 'title', 'completed'])
+        && st.id is string && st.id != '' && st.id.size() <= 128
+        && st.title is string && st.title != '' && st.title.size() <= 300
+        && st.completed is bool;
+    }
+
+    function checkSubtaskItems(items, n) {
+      return (n < 1 || isValidSubtask(items[0]))
+        && (n < 2 || isValidSubtask(items[1]))
+        && (n < 3 || isValidSubtask(items[2]))
+        && (n < 4 || isValidSubtask(items[3]))
+        && (n < 5 || isValidSubtask(items[4]))
+        && (n < 6 || isValidSubtask(items[5]))
+        && (n < 7 || isValidSubtask(items[6]))
+        && (n < 8 || isValidSubtask(items[7]));
+    }
+
+    function areValidSubtasks(listData) {
+      return listData is list
+        && listData.size() <= 8
+        && checkSubtaskItems(listData, listData.size());
+    }
+
+    // 7. User Tasks (Full validation including all existing and optional fields)
     function isValidUserTask(data) {
       return data.keys().hasAll(['id', 'userId', 'title', 'dueDate', 'status'])
         && data.keys().hasOnly([
@@ -99,10 +126,10 @@ service cloud.firestore {
           'reminderMinutesBefore', 'completedAt', 'isSharedWithFriends',
           'canFriendsEdit', 'createdAt', 'updatedAt'
         ])
-        && data.id is string && data.id.size() <= 128
-        && data.userId is string && data.userId.size() <= 128
-        && data.title is string && data.title.size() >= 1 && data.title.size() <= 300
-        && data.dueDate is string && data.dueDate.size() <= 30
+        && data.id is string && data.id != '' && data.id.size() <= 128
+        && data.userId is string && data.userId != '' && data.userId.size() <= 128
+        && data.title is string && data.title != '' && data.title.size() <= 300
+        && data.dueDate is string && data.dueDate != '' && data.dueDate.size() <= 30
         && data.status in ['todo', 'in_progress', 'done', 'waiting']
         && (!('priority' in data) || data.priority in ['urgent', 'high', 'medium', 'low'])
         && (!('category' in data) || (data.category is string && data.category.size() <= 100))
@@ -113,8 +140,11 @@ service cloud.firestore {
         && (!('isSharedWithFriends' in data) || data.isSharedWithFriends is bool)
         && (!('canFriendsEdit' in data) || data.canFriendsEdit is bool)
         && (!('isImportantMeeting' in data) || data.isImportantMeeting is bool)
-        && (!('subtasks' in data) || data.subtasks is list)
+        && (!('subtasks' in data) || areValidSubtasks(data.subtasks))
         && (!('assignedTo' in data) || (data.assignedTo is string && data.assignedTo.size() <= 100))
+        && (!('estimatedHours' in data) || (data.estimatedHours is number && data.estimatedHours >= 0 && data.estimatedHours <= 1000))
+        && (!('actualHours' in data) || (data.actualHours is number && data.actualHours >= 0 && data.actualHours <= 1000))
+        && (!('reminderMinutesBefore' in data) || (data.reminderMinutesBefore is int && data.reminderMinutesBefore >= 0 && data.reminderMinutesBefore <= 43200))
         && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64))
         && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64))
         && (!('completedAt' in data) || (data.completedAt is string && data.completedAt.size() <= 64));
@@ -160,9 +190,19 @@ service cloud.firestore {
       // Account deletion via client is blocked
       allow delete: if false;
 
-      // 1.1 Private sensitive PII (Email & Verification): Strictly private to owner
+      // 1.1 Private sensitive PII (Email & Verification): Strictly private to owner & schema-validated
       match /private/{docId} {
-        allow read, write: if isSignedIn() && request.auth.uid == userId;
+        allow get, list: if isSignedIn() && request.auth.uid == userId;
+        allow create: if isSignedIn()
+          && request.auth.uid == userId
+          && docId == 'info'
+          && isValidUserPrivateInfo(incoming());
+        allow update: if isSignedIn()
+          && request.auth.uid == userId
+          && docId == 'info'
+          && isValidUserPrivateInfo(incoming())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'emailVerified']);
+        allow delete: if false;
       }
 
       // 1.2 Connected Friends Subcollection
@@ -170,9 +210,10 @@ service cloud.firestore {
         // Only the two connected users can view the friendship
         allow read: if isSignedIn() && (request.auth.uid == userId || request.auth.uid == friendUid);
 
-        // Friendship can ONLY be created if an accepted friend request exists between both users
+        // Friendship can ONLY be created if an accepted friend request exists between both distinct users
         allow create: if isSignedIn()
           && (request.auth.uid == userId || request.auth.uid == friendUid)
+          && userId != friendUid
           && incoming().friendUid == friendUid
           && isValidFriendRecord(incoming())
           && hasVerifiedFriendshipRequest(userId, friendUid);
@@ -203,36 +244,29 @@ service cloud.firestore {
           && isValidUserTask(incoming());
 
         // Update:
-        // Tier 1 (Owner): Can update any task field
+        // Tier 1 (Owner): Can update any non-immutable task field
         // Tier 2 (Authorized Friend): If task is shared AND canFriendsEdit == true, friend can edit content/status
         // Friends CANNOT modify userId, id, createdAt, isSharedWithFriends, or canFriendsEdit
-        allow update: if isSignedIn() && (
-          // Owner
-          (
+        allow update: if isSignedIn()
+          && isValidUserTask(incoming())
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().get('createdAt', null) == existing().get('createdAt', null)
+          && (
             request.auth.uid == userId
-            && incoming().id == existing().id
-            && incoming().userId == existing().userId
-            && incoming().createdAt == existing().createdAt
-            && isValidUserTask(incoming())
-          )
-          ||
-          // Connected Friend with collaborative edit permission
-          (
-            exists(/databases/$(database)/documents/users/$(userId)/friends/$(request.auth.uid))
-            && existing().isSharedWithFriends == true
-            && existing().canFriendsEdit == true
-            && incoming().id == existing().id
-            && incoming().userId == existing().userId
-            && incoming().createdAt == existing().createdAt
-            && incoming().isSharedWithFriends == existing().isSharedWithFriends
-            && incoming().canFriendsEdit == existing().canFriendsEdit
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'title', 'description', 'subtasks', 'dueDate',
-              'startTime', 'endTime', 'category', 'priority', 'completedAt', 'updatedAt'
-            ])
-            && isValidUserTask(incoming())
-          )
-        );
+            ||
+            (
+              exists(/databases/$(database)/documents/users/$(userId)/friends/$(request.auth.uid))
+              && existing().get('isSharedWithFriends', false) == true
+              && existing().get('canFriendsEdit', false) == true
+              && incoming().get('isSharedWithFriends', false) == true
+              && incoming().get('canFriendsEdit', false) == true
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'title', 'description', 'subtasks', 'dueDate',
+                'startTime', 'endTime', 'category', 'priority', 'completedAt', 'updatedAt'
+              ])
+            )
+          );
 
         // Delete: Only owner can delete their tasks. Friends CANNOT delete, even if canFriendsEdit == true
         allow delete: if isSignedIn() && request.auth.uid == userId;
@@ -265,6 +299,7 @@ service cloud.firestore {
         && incoming().senderId == request.auth.uid
         && incoming().senderId != incoming().receiverId
         && incoming().id == incoming().senderId + '_' + incoming().receiverId
+        && requestId == incoming().id
         && incoming().status == 'pending'
         && isValidFriendRequest(incoming());
 

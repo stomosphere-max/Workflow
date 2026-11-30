@@ -75,18 +75,26 @@
       "properties": {
         "id": { "type": "string", "maxLength": 128 },
         "userId": { "type": "string", "maxLength": 128 },
-        "title": { "type": "string", "maxLength": 300 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 300 },
         "category": { "type": "string", "maxLength": 100 },
         "priority": { "type": "string", "enum": ["urgent", "high", "medium", "low"] },
         "status": { "type": "string", "enum": ["todo", "in_progress", "done", "waiting"] },
-        "dueDate": { "type": "string", "maxLength": 30 },
+        "dueDate": { "type": "string", "minLength": 1, "maxLength": 30 },
         "startTime": { "type": "string", "maxLength": 20 },
         "endTime": { "type": "string", "maxLength": 20 },
-        "description": { "type": "string", "maxLength": 2000 },
+        "description": { "type": "string", "maxLength": 3000 },
         "department": { "type": "string", "maxLength": 100 },
+        "assignedTo": { "type": "string", "maxLength": 100 },
+        "subtasks": { "type": "array", "description": "Bounded list (max 8) of SubTask objects {id, title, completed}" },
+        "estimatedHours": { "type": "number", "description": "Estimated hours between 0 and 1000" },
+        "actualHours": { "type": "number", "description": "Actual hours between 0 and 1000" },
+        "isImportantMeeting": { "type": "boolean" },
+        "reminderMinutesBefore": { "type": "integer", "description": "Reminder minutes before due time (0 to 43200)" },
         "isSharedWithFriends": { "type": "boolean" },
         "canFriendsEdit": { "type": "boolean" },
-        "createdAt": { "type": "string", "maxLength": 64 }
+        "completedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "userId", "title", "dueDate", "status"]
     }
