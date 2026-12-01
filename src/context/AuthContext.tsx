@@ -4,6 +4,7 @@ import React, {
   useState,
   useEffect,
   useCallback,
+  useRef,
   ReactNode,
 } from 'react';
 import {
@@ -17,6 +18,7 @@ import {
   updateProfile,
   signInWithPopup,
   GoogleAuthProvider,
+  deleteUser,
 } from 'firebase/auth';
 import {
   doc,
@@ -32,6 +34,10 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  executeEmailRegistrationFlow,
+  reserveUsernameAndCreateProfile,
+} from '../lib/authRegistration';
 import { Friend, FriendRequest, UserProfile } from '../types';
 
 interface AuthContextType {
@@ -81,6 +87,9 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<'login' | 'register' | 'forgot_password'>('login');
 
+  // Guard flag to prevent onAuthStateChanged from auto-provisioning during Email/Password registration
+  const isEmailRegisteringRef = useRef(false);
+
   // Friends state
   const [friends, setFriends] = useState<Friend[]>([]);
   const [incomingRequests, setIncomingRequests] = useState<FriendRequest[]>([]);
@@ -98,6 +107,12 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   // 1. Listen for Firebase Auth state changes
   useEffect(() => {
     const unsubscribeAuth = onAuthStateChanged(auth, async (user) => {
+      if (user && isEmailRegisteringRef.current) {
+        // Email registration flow owns profile/username creation and state updates
+        setLoading(false);
+        return;
+      }
+
       setCurrentUser(user);
       if (user) {
         // Fetch or listen to user profile
@@ -248,76 +263,40 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     closeAuthModal();
   };
 
-  // Auth: Email Register with unique username validation
+  // Auth: Email Register with authenticated username check, transaction reservation, and Auth rollback
   const registerWithEmail = async (
     email: string,
     pass: string,
     rawUsername: string,
     displayName: string
   ) => {
-    const cleanUsername = rawUsername.trim().toLowerCase();
-    const usernameRegex = /^[a-zA-Z0-9_]{3,20}$/;
-    if (!usernameRegex.test(cleanUsername)) {
-      throw new Error('ชื่อผู้ใช้ (Username) ต้องมีความยาว 3-20 ตัวอักษร ประกอบด้วย a-z, 0-9 และ _ เท่านั้น');
-    }
-
-    // Check if username already exists
-    const usernameDocRef = doc(db, 'usernames', cleanUsername);
-    const checkUsername = await getDoc(usernameDocRef);
-    if (checkUsername.exists()) {
-      throw new Error(`ชื่อผู้ใช้ @${cleanUsername} มีผู้อื่นใช้งานแล้ว กรุณาเลือกชื่ออื่น`);
-    }
-
-    // Create Firebase Auth user
-    const cred = await createUserWithEmailAndPassword(auth, email.trim(), pass);
-    const user = cred.user;
-
-    const defaultAvatar = `https://api.dicebear.com/7.x/notionists/svg?seed=${cleanUsername}`;
-
-    // Update Auth Profile
-    await updateProfile(user, {
-      displayName: displayName.trim(),
-      photoURL: defaultAvatar,
+    await executeEmailRegistrationFlow(email, pass, rawUsername, displayName, {
+      isRegisteringRef: isEmailRegisteringRef,
+      createAuthUser: (cleanEmail, password) =>
+        createUserWithEmailAndPassword(auth, cleanEmail, password),
+      reserveProfile: ({ uid, email: cleanEmail, username, displayName: safeName, photoURL }) =>
+        reserveUsernameAndCreateProfile({
+          db,
+          uid,
+          email: cleanEmail,
+          username,
+          displayName: safeName,
+          photoURL,
+        }),
+      deleteAuthUser: (user) => deleteUser(user),
+      signOutAuth: () => signOut(auth),
+      updateAuthProfile: (user, profile) => updateProfile(user, profile),
+      sendVerificationEmail: (user) => sendEmailVerification(user),
+      onSuccess: (user, profile) => {
+        setCurrentUser(user);
+        setUserProfile(profile);
+        closeAuthModal();
+      },
+      onRollback: () => {
+        setCurrentUser(null);
+        setUserProfile(null);
+      },
     });
-
-    // Send email verification
-    try {
-      await sendEmailVerification(user);
-    } catch (e) {
-      console.warn('Send email verification notice:', e);
-    }
-
-    // Firestore batch writes
-    const now = new Date().toISOString();
-    const publicProfile = {
-      uid: user.uid,
-      username: cleanUsername,
-      displayName: displayName.trim(),
-      photoURL: defaultAvatar,
-      bio: 'สมาชิกใหม่แห่ง WorkFlow Social',
-      calendarSharingEnabled: true,
-      isActive: true,
-      createdAt: now,
-      updatedAt: now,
-    };
-
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'users', user.uid), publicProfile);
-    batch.set(doc(db, 'users', user.uid, 'private', 'info'), {
-      email: email.trim(),
-      emailVerified: false,
-    });
-    batch.set(usernameDocRef, {
-      uid: user.uid,
-      username: cleanUsername,
-    });
-
-    await batch.commit();
-    setUserProfile({
-      ...publicProfile,
-      email: email.trim(),
-    });
-    closeAuthModal();
   };
 
   // Auth: Google Login
