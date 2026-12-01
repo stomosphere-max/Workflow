@@ -13,6 +13,7 @@ import { AiAssistantView } from './components/ai/AiAssistantView';
 import { WeeklyReportView } from './components/weekly/WeeklyReportView';
 import { SettingsView } from './components/settings/SettingsView';
 import { TaskModal } from './components/tasks/TaskModal';
+import { ExcelImportModal } from './components/tasks/ExcelImportModal';
 import { EditProfileModal } from './components/profile/EditProfileModal';
 import { PWAInstallModals } from './components/pwa/PWAInstallModals';
 import { AuthProvider } from './context/AuthContext';
@@ -53,6 +54,9 @@ const AppContent: React.FC = () => {
 
       {/* Global Task Modal */}
       <TaskModal />
+
+      {/* Global Excel Bulk Import Modal */}
+      <ExcelImportModal />
 
       {/* Global Profile Edit Modal */}
       <EditProfileModal />

@@ -8,7 +8,7 @@ import {
   INITIAL_USER_SETTINGS,
 } from '../utils/initialData';
 import { hasTimeConflict } from '../utils/thaiDate';
-import { doc, setDoc, updateDoc, deleteDoc, collection, getDocs } from 'firebase/firestore';
+import { doc, setDoc, updateDoc, deleteDoc, writeBatch } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
 
 export type MainNavTab =
@@ -50,6 +50,9 @@ interface WorkFlowContextType {
 
   // Actions
   addTask: (task: Omit<Task, 'id' | 'createdAt'>) => string;
+  addTasksBulk: (
+    tasks: Omit<Task, 'id' | 'createdAt'>[]
+  ) => Promise<{ addedCount: number; syncedToCloud: boolean; syncError?: string }>;
   updateTask: (id: string, updates: Partial<Task>) => void;
   deleteTask: (id: string) => void;
   toggleTaskComplete: (id: string) => void;
@@ -59,6 +62,11 @@ interface WorkFlowContextType {
   openAddTaskModal: (initialDateOrData?: Partial<Task> | string) => void;
   openEditTaskModal: (task: Task) => void;
   closeTaskModal: () => void;
+
+  // Excel bulk import modal actions
+  isExcelImportModalOpen: boolean;
+  openExcelImportModal: () => void;
+  closeExcelImportModal: () => void;
 
   // Profile modal actions
   isProfileModalOpen: boolean;
@@ -159,9 +167,12 @@ export const WorkFlowProvider: React.FC<{ children: ReactNode }> = ({ children }
   const [isAddTaskModalOpen, setIsAddTaskModalOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<Task | null>(null);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
+  const [isExcelImportModalOpen, setIsExcelImportModalOpen] = useState(false);
 
   const openProfileModal = () => setIsProfileModalOpen(true);
   const closeProfileModal = () => setIsProfileModalOpen(false);
+  const openExcelImportModal = () => setIsExcelImportModalOpen(true);
+  const closeExcelImportModal = () => setIsExcelImportModalOpen(false);
 
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -272,6 +283,105 @@ export const WorkFlowProvider: React.FC<{ children: ReactNode }> = ({ children }
     }
 
     return id;
+  };
+
+  const addTasksBulk = async (
+    newTasksData: Omit<Task, 'id' | 'createdAt'>[]
+  ): Promise<{ addedCount: number; syncedToCloud: boolean; syncError?: string }> => {
+    if (!newTasksData || newTasksData.length === 0) {
+      return { addedCount: 0, syncedToCloud: false };
+    }
+
+    const baseTs = Date.now();
+    const createdAtIso = new Date().toISOString();
+
+    const createdTasks: Task[] = newTasksData.map((item, idx) => {
+      const rand = Math.random().toString(36).slice(2, 6);
+      const id = `task-${baseTs}-${idx}-${rand}`;
+      const subtasks = Array.isArray(item.subtasks)
+        ? item.subtasks.slice(0, 8).map((st, sIdx) => ({
+            id: (st.id || `st-${baseTs}-${idx}-${sIdx}`).slice(0, 128),
+            title: String(st.title || '').trim().slice(0, 300),
+            completed: Boolean(st.completed),
+          }))
+        : [];
+
+      return {
+        ...item,
+        id,
+        title: String(item.title || '').trim().slice(0, 300),
+        category: String(item.category || categories[0]?.name || 'ทั่วไป').slice(0, 100),
+        subtasks,
+        isSharedWithFriends: Boolean(item.isSharedWithFriends),
+        canFriendsEdit: Boolean(item.isSharedWithFriends && item.canFriendsEdit),
+        createdAt: createdAtIso,
+      };
+    });
+
+    setTasks((prev) => {
+      const updated = [...createdTasks, ...prev];
+      const conflict = checkForConflicts(updated);
+      if (conflict) setTimeConflict(conflict);
+      return updated;
+    });
+
+    if (!auth.currentUser) {
+      return { addedCount: createdTasks.length, syncedToCloud: false };
+    }
+
+    const uid = auth.currentUser.uid;
+    try {
+      const BATCH_LIMIT = 450;
+      for (let i = 0; i < createdTasks.length; i += BATCH_LIMIT) {
+        const chunk = createdTasks.slice(i, i + BATCH_LIMIT);
+        const batch = writeBatch(db);
+
+        for (const t of chunk) {
+          const payload: Record<string, unknown> = {
+            id: t.id,
+            userId: uid,
+            title: t.title,
+            category: t.category,
+            priority: t.priority,
+            status: t.status,
+            dueDate: t.dueDate,
+            startTime: (t.startTime || '').slice(0, 20),
+            endTime: (t.endTime || '').slice(0, 20),
+            description: (t.description || '').slice(0, 3000),
+            department: (t.department || '').slice(0, 100),
+            isSharedWithFriends: Boolean(t.isSharedWithFriends),
+            canFriendsEdit: Boolean(t.isSharedWithFriends && t.canFriendsEdit),
+            createdAt: t.createdAt,
+          };
+
+          if (t.subtasks && t.subtasks.length > 0) {
+            payload.subtasks = t.subtasks.filter((st) => st.title.length > 0).slice(0, 8);
+          }
+          if (typeof t.estimatedHours === 'number' && Number.isFinite(t.estimatedHours) && t.estimatedHours >= 0 && t.estimatedHours <= 1000) {
+            payload.estimatedHours = t.estimatedHours;
+          }
+          if (typeof t.reminderMinutesBefore === 'number' && Number.isInteger(t.reminderMinutesBefore) && t.reminderMinutesBefore >= 0 && t.reminderMinutesBefore <= 43200) {
+            payload.reminderMinutesBefore = t.reminderMinutesBefore;
+          }
+          if (t.completedAt) {
+            payload.completedAt = t.completedAt.slice(0, 64);
+          }
+
+          batch.set(doc(db, 'users', uid, 'tasks', t.id), payload);
+        }
+
+        await batch.commit();
+      }
+
+      return { addedCount: createdTasks.length, syncedToCloud: true };
+    } catch (err) {
+      console.error('Bulk Firestore task sync failed:', err);
+      return {
+        addedCount: createdTasks.length,
+        syncedToCloud: false,
+        syncError: err instanceof Error ? err.message : 'ไม่สามารถซิงค์ขึ้น Cloud ได้',
+      };
+    }
   };
 
   const updateTask = (id: string, updates: Partial<Task>) => {
@@ -533,6 +643,7 @@ export const WorkFlowProvider: React.FC<{ children: ReactNode }> = ({ children }
         timeConflict,
         dismissConflict,
         addTask,
+        addTasksBulk,
         updateTask,
         deleteTask,
         toggleTaskComplete,
@@ -542,6 +653,9 @@ export const WorkFlowProvider: React.FC<{ children: ReactNode }> = ({ children }
         openAddTaskModal,
         openEditTaskModal,
         closeTaskModal,
+        isExcelImportModalOpen,
+        openExcelImportModal,
+        closeExcelImportModal,
         isProfileModalOpen,
         openProfileModal,
         closeProfileModal,

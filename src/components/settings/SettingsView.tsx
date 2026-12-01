@@ -22,11 +22,13 @@ import {
   Mail,
   ShieldCheck,
   AlertCircle,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { useWorkFlow } from '../../context/WorkFlowContext';
 import { usePWA } from '../../context/PWAContext';
 import { useAuth } from '../../context/AuthContext';
 import { CategoryDef } from '../../types';
+import { downloadExcelTaskTemplate } from '../../utils/excelTasks';
 
 export const SettingsView: React.FC = () => {
   const {
@@ -39,6 +41,7 @@ export const SettingsView: React.FC = () => {
     resetToSampleData,
     exportDataJson,
     importDataJson,
+    openExcelImportModal,
   } = useWorkFlow();
 
   const {
@@ -684,6 +687,24 @@ export const SettingsView: React.FC = () => {
         </p>
 
         <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={() => downloadExcelTaskTemplate(categories)}
+            className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#FAF9FD] hover:bg-[#EDE8FA] border border-[#DFD8F2] text-xs font-semibold text-[#6B46C1] shadow-2xs cursor-pointer transition-colors"
+          >
+            <FileSpreadsheet className="w-4 h-4" />
+            <span>ดาวน์โหลดเทมเพลต Excel</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={openExcelImportModal}
+            className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#9B82D7] hover:bg-[#886ec9] text-white text-xs font-semibold shadow-2xs cursor-pointer transition-colors"
+          >
+            <Upload className="w-4 h-4" />
+            <span>นำเข้าตารางจาก Excel</span>
+          </button>
+
           <button
             onClick={handleExport}
             className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#F8F7FC] hover:bg-[#F2EDFB] border border-[#E5E1F2] text-xs font-semibold text-[#6B46C1] shadow-2xs cursor-pointer transition-colors"

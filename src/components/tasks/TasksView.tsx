@@ -13,6 +13,7 @@ import {
   Building,
   ChevronDown,
   ChevronUp,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { useWorkFlow } from '../../context/WorkFlowContext';
 import { PriorityLevel, Task, TaskStatus } from '../../types';
@@ -25,6 +26,7 @@ export const TasksView: React.FC = () => {
     categories,
     openAddTaskModal,
     openEditTaskModal,
+    openExcelImportModal,
     deleteTask,
     toggleTaskComplete,
     toggleSubtask,
@@ -146,8 +148,17 @@ export const TasksView: React.FC = () => {
             </div>
 
             <button
+              onClick={openExcelImportModal}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#F8F7FC] hover:bg-[#EDE8FA] border border-[#DFD8F2] text-[#6B46C1] text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0"
+              title="ดาวน์โหลดเทมเพลตหรือนำเข้าตารางงานจาก Excel"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              <span>นำเข้า Excel</span>
+            </button>
+
+            <button
               onClick={() => openAddTaskModal()}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#9B82D7] hover:bg-[#886ec9] text-white text-xs font-semibold shadow-xs cursor-pointer"
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#9B82D7] hover:bg-[#886ec9] text-white text-xs font-semibold shadow-xs cursor-pointer whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4" />
               <span>เพิ่มงาน</span>
@@ -264,13 +275,22 @@ export const TasksView: React.FC = () => {
           <p className="text-xs text-[#827A94] max-w-sm mx-auto">
             เริ่มต้นวางแผนงานของคุณอย่างมีประสิทธิภาพ คลิกปุ่ม &quot;เพิ่มงาน&quot; เพื่อสร้างงานแรกของคุณ
           </p>
-          <button
-            onClick={() => openAddTaskModal()}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#9B82D7] hover:bg-[#886EC9] text-white text-xs font-semibold shadow-xs cursor-pointer transition-colors"
-          >
-            <Plus className="w-4 h-4" />
-            <span>เพิ่มงานใหม่</span>
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              onClick={() => openAddTaskModal()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#9B82D7] hover:bg-[#886EC9] text-white text-xs font-semibold shadow-xs cursor-pointer transition-colors"
+            >
+              <Plus className="w-4 h-4" />
+              <span>เพิ่มงานใหม่</span>
+            </button>
+            <button
+              onClick={openExcelImportModal}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#F8F7FC] hover:bg-[#EDE8FA] border border-[#DFD8F2] text-[#6B46C1] text-xs font-semibold cursor-pointer transition-colors"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              <span>นำเข้าจาก Excel</span>
+            </button>
+          </div>
         </div>
       )}
 

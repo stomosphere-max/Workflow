@@ -10,6 +10,7 @@ import {
   List,
   Columns,
   Grid,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { useWorkFlow } from '../../context/WorkFlowContext';
 import { Task } from '../../types';
@@ -34,6 +35,7 @@ export const CalendarView: React.FC = () => {
     categories,
     openAddTaskModal,
     openEditTaskModal,
+    openExcelImportModal,
     updateTask,
   } = useWorkFlow();
 
@@ -572,8 +574,17 @@ export const CalendarView: React.FC = () => {
           </div>
 
           <button
+            onClick={openExcelImportModal}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#F8F7FC] hover:bg-[#EDE8FA] border border-[#DFD8F2] text-[#6B46C1] text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0"
+            title="ดาวน์โหลดเทมเพลตหรือนำเข้าตารางงานจาก Excel"
+          >
+            <FileSpreadsheet className="w-4 h-4" />
+            <span className="hidden sm:inline">นำเข้า Excel</span>
+          </button>
+
+          <button
             onClick={() => openAddTaskModal(toIsoDateString(currentDate))}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#9B82D7] hover:bg-[#886ec9] text-white text-xs font-semibold shadow-xs cursor-pointer"
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#9B82D7] hover:bg-[#886ec9] text-white text-xs font-semibold shadow-xs cursor-pointer whitespace-nowrap shrink-0"
           >
             <Plus className="w-4 h-4" />
             <span className="hidden sm:inline">เพิ่มงาน</span>
